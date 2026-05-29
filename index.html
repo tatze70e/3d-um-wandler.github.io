@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>3D Converter - Bild zu STL</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r134/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.134.0/examples/js/loaders/STLLoader.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.134.0/examples/js/loaders/OBJLoader.js"></script>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 0; padding: 20px; background: #1e1e1e; color: #ddd; }
+    h1 { text-align: center; color: #00ccff; }
+    .container { max-width: 1300px; margin: 0 auto; display: grid; grid-template-columns: 1fr 420px; gap: 20px; }
+    .preview { border: 2px solid #333; background: #000; height: 520px; position: relative; }
+    .controls { background: #2a2a2a; padding: 20px; border-radius: 8px; }
+    button, input { margin: 8px 0; padding: 12px; width: 100%; border-radius: 6px; }
+    button { background: #00ccff; color: black; font-weight: bold; cursor: pointer; }
+    button:hover { background: #00aaff; }
+    .result { margin-top: 15px; padding: 15px; background: #1a1a1a; border-radius: 6px; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <h1>Bild zu STL Converter + Kostenrechner</h1>
+  
+  <div class="container">
+    <div id="preview" class="preview"></div>
+
+    <div class="controls">
+      <h2>Datei hochladen</h2>
+      <input type="file" id="fileInput" accept=".png,.jpg,.jpeg,.stl,.obj">
+
+      <h3>Parameter für Bild → 3D</h3>
+      <label>Größe (Breite in mm): <input type="number" id="width" value="100" step="5"></label>
+      <label>Max. Höhe (mm): <input type="number" id="height" value="20" step="1"></label>
+      <label>Auflösung (Detail): 
+        <select id="resolution">
+          <option value="64">Niedrig (64)</option>
+          <option value="128" selected>Mittel (128)</option>
+          <option value="256">Hoch (256)</option>
+        </select>
+      </label>
+
+      <button onclick="convertImageToSTL()">Bild zu STL konvertieren & herunterladen</button>
+      <button onclick="calculateCosts()" style="background:#ff8800;">Kosten berechnen</button>
+
+      <div class="result" id="costResult">Lade ein Bild hoch...</div>
+    </div>
+  </div>
+
+  <script>
+    let scene, camera, renderer, currentMesh;
+    let currentGeometry = null;
+
+    function initThree() {
+      const container = document.getElementById('preview');
+      scene = new THREE.Scene();
+      camera = new THREE.PerspectiveCamera(60, container.clientWidth / 520, 0.1, 1000);
+      renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(container.clientWidth, 520);
+      container.appendChild(renderer.domElement);
+
+      scene.add(new THREE.AmbientLight(0x666666));
+      const dirLight = new THREE.DirectionalLight(0xffffff, 1);
+      dirLight.position.set(10, 10, 5);
+      scene.add(dirLight);
+
+      camera.position.set(0, 50, 80);
+      camera.lookAt(0, 0, 0);
+      animate();
+    }
+
+    function animate() {
+      requestAnimationFrame(animate);
+      if (currentMesh) currentMesh.rotation.y += 0.003;
+      renderer.render(scene, camera);
+    }
+
+    // Bild hochladen
+    document.getElementById('fileInput').addEventListener('change', function(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+
+      if (file.name.endsWith('.stl') || file.name.endsWith('.obj')) {
+        alert("3D-Dateien werden wie zuvor unterstützt. Für Bilder nutze die neue Funktion.");
+        return;
+      }
+
+      const reader = new FileReader();
+      reader.onload = function(ev) {
+        const img = new Image();
+        img.onload = () => processImage(img);
+        img.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
+
+    function processImage(img) {
+      const canvas = document.createElement('canvas');
+      const res = parseInt(document.getElementById('resolution').value);
+      canvas.width = res;
+      canvas.height = res;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, res, res);
+
+      const data = ctx.getImageData(0, 0, res, res).data;
+      createHeightmapMesh(data, res, img.width / img.height);
+    }
+
+    function createHeightmapMesh(data, res, aspect) {
+      const widthMM = parseFloat(document.getElementById('width').value);
+      const maxHeight = parseFloat(document.getElementById('height').value);
+
+      const geometry = new THREE.PlaneGeometry(widthMM, widthMM * aspect, res-1, res-1);
+      const vertices = geometry.attributes.position.array;
+
+      for (let i = 0; i < vertices.length; i += 3) {
+        const idx = Math.floor(i / 3);
+        const x = idx % res;
+        const y = Math.floor(idx / res);
+        const pixelIndex = (y * res + x) * 4;
+        const brightness = (data[pixelIndex] + data[pixelIndex+1] + data[pixelIndex+2]) / (3 * 255);
+        vertices[i + 2] = brightness * maxHeight;   // Z = Höhe
+      }
+
+      geometry.computeVertexNormals();
+      geometry.attributes.position.needsUpdate = true;
+
+      if (currentMesh) scene.remove(currentMesh);
+
+      const material = new THREE.MeshPhongMaterial({ 
+        color: 0x44aaee, 
+        shininess: 20,
+        side: THREE.DoubleSide 
+      });
+
+      currentMesh = new THREE.Mesh(geometry, material);
+      currentMesh.rotation.x = -Math.PI / 2; // flach legen
+      scene.add(currentMesh);
+
+      currentGeometry = geometry;
+      calculateCosts();
+    }
+
+    // ==================== KOSTEN-ALGORITHMUS ====================
+    function calculateCosts() {
+      if (!currentGeometry) {
+        document.getElementById('costResult').innerHTML = "Keine 3D-Daten vorhanden.";
+        return;
+      }
+
+      const positions = currentGeometry.attributes.position.array;
+      let volume = 0;
+
+      for (let i = 0; i < positions.length; i += 3) {
+        volume += Math.max(0, positions[i + 2]); // einfache Volumen-Approximation
+      }
+      volume = (volume / positions.length * 3) * 0.8; // Korrektur
+
+      const materialCost = volume * 0.09;
+      const printTime = volume * 0.018 + 0.5;
+      const total = materialCost + printTime * 11 + 3;
+
+      document.getElementById('costResult').innerHTML = `
+        <strong>Bild → 3D Modell</strong><br><br>
+        Volumen ≈ <strong>${volume.toFixed(1)} cm³</strong><br>
+        Geschätzte Druckzeit: <strong>${printTime.toFixed(1)} Stunden</strong><br><br>
+        <strong style="color:#ffcc00; font-size:1.3em;">
+          Gesamtkosten: ${total.toFixed(2)} €
+        </strong>
+      `;
+    }
+
+    // STL Export
+    window.convertImageToSTL = function() {
+      if (!currentGeometry) {
+        alert("Bitte zuerst ein Bild hochladen!");
+        return;
+      }
+
+      const exporter = new THREE.STLExporter();
+      const mesh = new THREE.Mesh(currentGeometry);
+      const stlString = exporter.parse(mesh);
+
+      const blob = new Blob([stlString], { type: 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'bild_zu_3d.stl';
+      a.click();
+      URL.revokeObjectURL(url);
+    };
+
+    window.onload = initThree;
+  </script>
+</body>
+</html>
